@@ -1,0 +1,387 @@
+// Voxora AI - Database Schema
+// Multi-tenant SaaS structure
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ========================================
+// TENANTS & BRANCHES
+// ========================================
+
+model Tenant {
+  id        String   @id @default(uuid())
+  name      String
+  slug      String   @unique
+  brand     String   // Opel, Citroën, etc.
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  branches         Branch[]
+  users            User[]
+  calls            Call[]
+  appointments     Appointment[]
+  tickets          Ticket[]
+  carOffers        CarOffer[]
+  callbackRequests CallbackRequest[]
+
+  @@map("tenants")
+}
+
+model Branch {
+  id               String  @id @default(uuid())
+  tenantId         String
+  name             String
+  address          String?
+  phone            String?
+  email            String?
+
+  // Business hours (JSON format)
+  // Example: { "monday": {"open": "09:00", "close": "18:00"}, ... }
+  businessHours    Json?
+
+  // Greeting text for this branch
+  greetingText     String?
+
+  isActive         Boolean @default(true)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  // Relations
+  tenant           Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  appointments     Appointment[]
+  callbackRequests CallbackRequest[]
+
+  @@map("branches")
+  @@index([tenantId])
+}
+
+// ========================================
+// USERS & AUTH
+// ========================================
+
+enum UserRole {
+  ADMIN
+  OPERATOR
+  VIEWER
+}
+
+model User {
+  id        String   @id @default(uuid())
+  tenantId  String
+  email     String   @unique
+  password  String
+  firstName String
+  lastName  String
+  role      UserRole @default(VIEWER)
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  tenant    Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@map("users")
+  @@index([tenantId])
+  @@index([email])
+}
+
+// ========================================
+// CALLS
+// ========================================
+
+enum CallStatus {
+  INITIATED
+  IN_PROGRESS
+  COMPLETED
+  FAILED
+  TRANSFERRED
+}
+
+enum CallIntent {
+  APPOINTMENT_CREATE
+  APPOINTMENT_UPDATE
+  APPOINTMENT_CANCEL
+  INFO_GENERAL
+  COMPLAINT_CREATE
+  NEW_CAR_PRICE_STOCK
+  HUMAN_HANDOVER
+  UNKNOWN
+}
+
+model Call {
+  id                    String      @id @default(uuid())
+  tenantId              String
+  branchId              String?
+
+  // Call metadata
+  callerPhone           String
+  callerName            String?
+  status                CallStatus  @default(INITIATED)
+  intent                CallIntent  @default(UNKNOWN)
+
+  // Call tracking
+  startedAt             DateTime    @default(now())
+  endedAt               DateTime?
+  duration              Int?        // in seconds
+
+  // Misunderstanding counter
+  misunderstandingCount Int         @default(0)
+
+  // Flags
+  isOffensiveDetected   Boolean     @default(false)
+  isTransferredToHuman  Boolean     @default(false)
+
+  // ElevenLabs conversation ID
+  conversationId        String?
+
+  // AI Summary
+  summary               String?     @db.Text
+
+  createdAt             DateTime    @default(now())
+  updatedAt             DateTime    @updatedAt
+
+  // Relations
+  tenant                Tenant      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  transcripts           Transcript[]
+  appointment           Appointment?
+  ticket                Ticket?
+
+  @@map("calls")
+  @@index([tenantId])
+  @@index([callerPhone])
+  @@index([status])
+  @@index([createdAt])
+}
+
+// ========================================
+// TRANSCRIPTS
+// ========================================
+
+enum SpeakerRole {
+  AI
+  CUSTOMER
+}
+
+model Transcript {
+  id        String      @id @default(uuid())
+  callId    String
+
+  speaker   SpeakerRole
+  message   String      @db.Text
+  timestamp DateTime    @default(now())
+
+  // For retention policy (30 days)
+  expiresAt DateTime?
+
+  // Relations
+  call      Call        @relation(fields: [callId], references: [id], onDelete: Cascade)
+
+  @@map("transcripts")
+  @@index([callId])
+  @@index([expiresAt])
+}
+
+// ========================================
+// APPOINTMENTS
+// ========================================
+
+enum AppointmentStatus {
+  SCHEDULED
+  CONFIRMED
+  CANCELLED
+  COMPLETED
+  NO_SHOW
+}
+
+model Appointment {
+  id              String            @id @default(uuid())
+  tenantId        String
+  branchId        String
+  callId          String?           @unique
+
+  // Customer info
+  customerName    String
+  customerPhone   String
+  customerEmail   String?
+
+  // Vehicle info
+  licensePlate    String?
+  carModel        String?
+  carYear         Int?
+
+  // Appointment details
+  scheduledAt     DateTime
+  serviceType     String?           // "Routine maintenance", "Repair", etc.
+  notes           String?           @db.Text
+  status          AppointmentStatus @default(SCHEDULED)
+
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
+
+  // Relations
+  tenant          Tenant            @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  branch          Branch            @relation(fields: [branchId], references: [id], onDelete: Cascade)
+  call            Call?             @relation(fields: [callId], references: [id], onDelete: SetNull)
+
+  @@map("appointments")
+  @@index([tenantId])
+  @@index([branchId])
+  @@index([scheduledAt])
+  @@index([status])
+}
+
+// ========================================
+// TICKETS (COMPLAINTS)
+// ========================================
+
+enum TicketStatus {
+  OPEN
+  IN_PROGRESS
+  RESOLVED
+  CLOSED
+}
+
+enum TicketPriority {
+  LOW
+  MEDIUM
+  HIGH
+  URGENT
+}
+
+model Ticket {
+  id          String         @id @default(uuid())
+  tenantId    String
+  callId      String?        @unique
+
+  // Customer info
+  customerName  String
+  customerPhone String
+  customerEmail String?
+
+  // Ticket details
+  subject     String
+  description String         @db.Text
+  status      TicketStatus   @default(OPEN)
+  priority    TicketPriority @default(MEDIUM)
+
+  // Resolution
+  resolution  String?        @db.Text
+  resolvedAt  DateTime?
+
+  createdAt   DateTime       @default(now())
+  updatedAt   DateTime       @updatedAt
+
+  // Relations
+  tenant      Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  call        Call?          @relation(fields: [callId], references: [id], onDelete: SetNull)
+
+  @@map("tickets")
+  @@index([tenantId])
+  @@index([status])
+  @@index([priority])
+}
+
+// ========================================
+// CAR OFFERS (NEW CARS)
+// ========================================
+
+model CarOffer {
+  id          String   @id @default(uuid())
+  tenantId    String
+
+  // Car details
+  brand       String
+  model       String
+  variant     String?
+  year        Int
+
+  // Pricing
+  price       Decimal  @db.Decimal(10, 2)
+  currency    String   @default("TRY")
+
+  // Stock
+  stockCount  Int      @default(0)
+  isAvailable Boolean  @default(true)
+
+  // Additional info
+  features    Json?
+  imageUrl    String?
+
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  // Relations
+  tenant      Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@map("car_offers")
+  @@index([tenantId])
+  @@index([brand, model])
+}
+
+// ========================================
+// CALLBACK REQUESTS
+// ========================================
+
+enum CallbackStatus {
+  PENDING
+  CONTACTED
+  CANCELLED
+}
+
+model CallbackRequest {
+  id              String         @id @default(uuid())
+  tenantId        String
+  branchId        String?
+
+  // Customer info
+  customerName    String
+  customerPhone   String
+
+  // Callback details
+  preferredTime   DateTime?
+  reason          String?        @db.Text
+  status          CallbackStatus @default(PENDING)
+
+  // Tracking
+  contactedAt     DateTime?
+  notes           String?        @db.Text
+
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+
+  // Relations
+  tenant          Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  branch          Branch?        @relation(fields: [branchId], references: [id], onDelete: SetNull)
+
+  @@map("callback_requests")
+  @@index([tenantId])
+  @@index([status])
+  @@index([preferredTime])
+}
+
+// ========================================
+// ANALYTICS (Optional - for future use)
+// ========================================
+
+model IntentStatistics {
+  id          String     @id @default(uuid())
+  tenantId    String
+  date        DateTime   @db.Date
+  intent      CallIntent
+  count       Int        @default(0)
+
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+
+  @@unique([tenantId, date, intent])
+  @@map("intent_statistics")
+  @@index([tenantId, date])
+}
